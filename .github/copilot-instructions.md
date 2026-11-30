@@ -59,6 +59,15 @@ Serves site at `http://localhost:4000/recipes`. Note the `/recipes` baseurl from
 - Workflow: `.github/workflows/github-pages.yml` builds and deploys to `gh-pages` branch
 - Uses `helaili/jekyll-action@2.4.0` with bundle caching
 
+### PR cleanup and previews
+- `cleanup-decap-pr.yml` runs trusted scripts on CMS PR content after approval in the `approve-recipe-pr` environment.
+- Store a maintainer's expiring classic PAT with only `public_repo` scope as the environment secret `RECIPE_PR_TOKEN`. A fine-grained token scoped to this repository cannot edit another user's fork; the contributor must enable "Allow edits from maintainers".
+- The PAT is used only for cleanup's push, so that the updated PR triggers another read-only `Build PR Preview` run. Do not replace it with `GITHUB_TOKEN`, whose pushes do not trigger that run.
+- `pr-preview.yaml` builds on `pull_request` without write permissions or secrets. Closed PRs upload removal metadata without building.
+- `pr-preview-deploy.yml` runs automatically on successful build completion using the default branch's workflow, waits for environment approval, validates the artifact's PR number against the run's repository/branch/SHA and current PR state, then publishes static artifacts or removes the preview.
+- Never execute fork code or build artifacts in the privileged deploy workflow. Keep the `pages-deploy-queue` concurrency group shared with production deployment.
+- GitHub's fork-workflow approval setting and the environment's required-reviewer approval are separate gates. Workflow changes must reach `main` before the `workflow_run` deploy can use them.
+
 ### Dependencies
 - Ruby-based (Jekyll ~> 4.3.1, Minima theme ~> 2.5)
 - Install with: `bundle install`

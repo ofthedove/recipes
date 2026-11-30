@@ -1,0 +1,130 @@
+name: Deploy PR Preview
+
+# Only the default branch's workflow runs with write access. Never execute PR
+# code here: the read-only build supplies static files and untrusted metadata.
+on:
+  workflow_run:
+    workflows: [Build PR Preview]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  deploy-pr-preview:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: approve-recipe-pr
+    permissions:
+      actions: read
+      contents: write
+      pages: read
+      pull-requests: write
+    concurrency:
+      group: "pages-deploy-queue" # Must match github-pages.yml!
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download preview metadata
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-metadata
+          path: ${{ runner.temp }}/preview-metadata/
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Validate preview request
+        id: request
+        uses: actions/github-script@v7
+        env:
+          METADATA_DIR: ${{ runner.temp }}/preview-metadata
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const number = fs.readFileSync(path.join(process.env.METADATA_DIR, 'pr-number'), 'utf8').trim();
+            const action = fs.readFileSync(path.join(process.env.METADATA_DIR, 'action'), 'utf8').trim();
+            if (!/^[1-9][0-9]*$/.test(number) || !Number.isSafeInteger(Number(number))) {
+              throw new Error('Invalid PR number in preview metadata');
+            }
+            if (!['deploy', 'remove'].includes(action)) {
+              throw new Error('Invalid preview action in metadata');
+            }
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: Number(number),
+            });
+            const run = context.payload.workflow_run;
+            if (pr.head.repo?.full_name !== run.head_repository.full_name ||
+                pr.head.ref !== run.head_branch ||
+                pr.head.sha !== run.head_sha) {
+              core.notice('Skipping preview: build does not match the current PR head');
+              return;
+            }
+            if ((action === 'deploy' && pr.state !== 'open') ||
+                (action === 'remove' && pr.state !== 'closed')) {
+              core.notice('Skipping preview: PR state has changed');
+              return;
+            }
+            core.setOutput('pr_number', number);
+            core.setOutput('action', action);
+
+      - name: Download preview site
+        if: steps.request.outputs.action == 'deploy'
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-site
+          path: ${{ runner.temp }}/preview-site/
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Recheck PR before publishing
+        id: current
+        if: steps.request.outputs.action != ''
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ steps.request.outputs.pr_number }}
+          PREVIEW_ACTION: ${{ steps.request.outputs.action }}
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: Number(process.env.PR_NUMBER),
+            });
+            const expectedState = process.env.PREVIEW_ACTION === 'deploy' ? 'open' : 'closed';
+            if (pr.head.sha === context.payload.workflow_run.head_sha && pr.state === expectedState) {
+              core.setOutput('action', process.env.PREVIEW_ACTION);
+            } else {
+              core.notice('Skipping preview: PR changed while downloading artifacts');
+            }
+
+      - name: Publish or remove preview
+        id: preview
+        if: steps.current.outputs.action != ''
+        uses: rossjrw/pr-preview-action@v1
+        with:
+          source-dir: ${{ runner.temp }}/preview-site/
+          action: ${{ steps.current.outputs.action }}
+          pr-number: ${{ steps.request.outputs.pr_number }}
+          comment: false
+          wait-for-pages-deployment: true
+          deploy-commit-message: Deploy preview for PR ${{ steps.request.outputs.pr_number }}
+          remove-commit-message: Remove preview for PR ${{ steps.request.outputs.pr_number }}
+
+      # The preview action's built-in comment uses the pull_request event number,
+      # which is absent on workflow_run; pass the validated number explicitly.
+      - name: Comment preview status
+        if: steps.current.outputs.action != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pr-preview
+          number: ${{ steps.request.outputs.pr_number }}
+          message: >-
+            ${{ steps.current.outputs.action == 'remove' && 'PR preview removed.' ||
+                format('PR preview deployed: {0} (built from `{1}`).',
+                steps.preview.outputs.preview-url, github.event.workflow_run.head_sha) }}

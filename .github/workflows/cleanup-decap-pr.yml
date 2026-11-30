@@ -23,7 +23,9 @@ jobs:
       - name: Checkout trusted scripts
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           path: trusted-logic
+          persist-credentials: false
 
       - name: Checkout PR branch
         uses: actions/checkout@v4
@@ -31,7 +33,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           path: pr-content
-          persist-credentials: true
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -67,7 +69,9 @@ jobs:
       - name: Commit changes
         working-directory: pr-content
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECIPE_PR_TOKEN: ${{ secrets.RECIPE_PR_TOKEN }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -75,6 +79,14 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes to commit"
           else
+            if [ -z "$RECIPE_PR_TOKEN" ]; then
+              echo "::error::Set the RECIPE_PR_TOKEN secret in the approve-recipe-pr environment to a maintainer PAT with public_repo scope."
+              exit 1
+            fi
             git commit -m "Auto-fix recipe filenames to PascalCase and set contributor"
-            git push "https://x-access-token:${GITHUB_TOKEN}@://github.com{{ github.event.pull_request.head.repo.full_name }}.git" HEAD:${{ github.event.pull_request.head.ref }}
+            # A maintainer PAT can edit forks and triggers a new pull_request build.
+            authorization=$(printf 'x-access-token:%s' "$RECIPE_PR_TOKEN" | base64 -w0)
+            echo "::add-mask::$authorization"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $authorization" \
+              push "https://github.com/$HEAD_REPOSITORY.git" "HEAD:refs/heads/$HEAD_REF"
           fi

@@ -1,4 +1,4 @@
-name: Deploy PR Preview
+name: Build PR Preview
 
 on:
   pull_request:
@@ -8,56 +8,55 @@ on:
       - synchronize
       - closed
 
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-preview-build-${{ github.event.number }}
+  cancel-in-progress: true
+
 jobs:
   build-pr-preview:
     runs-on: ubuntu-latest
-    if: github.event.action != 'closed'
-    concurrency:
-      group: pr-preview-build-${{ github.event.number }}
-      cancel-in-progress: true
 
     steps:
       - uses: actions/checkout@v6
+        if: github.event.action != 'closed'
+        with:
+          persist-credentials: false
 
       - name: Setup Ruby
+        if: github.event.action != 'closed'
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
           bundler-cache: true
 
       - name: Build Jekyll site
+        if: github.event.action != 'closed'
         # Builds the site natively to the _site/ directory and dynamically sets the baseurl
         run: bundle exec jekyll build --baseurl /${{ github.event.repository.name }}/pr-preview/pr-${{ github.event.number }}
 
       - name: Upload Artifact
+        if: github.event.action != 'closed'
         uses: actions/upload-artifact@v7
         with:
-          name: preview-site-${{ github.event.number }}
+          name: preview-site
           path: _site/
+          if-no-files-found: error
 
-  deploy-pr-preview:
-    needs: build-pr-preview
-    runs-on: ubuntu-latest
-    if: ${{ always() && (needs.build-pr-preview.result == 'success' || github.event.action == 'closed') }}
-    permissions:
-      contents: write
-      pull-requests: write
-    concurrency:
-      group: "pages-deploy-queue" # Must match github-pages.yml!
-      cancel-in-progress: false
+      - name: Save preview metadata
+        env:
+          PR_NUMBER: ${{ github.event.number }}
+          PREVIEW_ACTION: ${{ github.event.action == 'closed' && 'remove' || 'deploy' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/preview-metadata"
+          printf '%s\n' "$PR_NUMBER" > "$RUNNER_TEMP/preview-metadata/pr-number"
+          printf '%s\n' "$PREVIEW_ACTION" > "$RUNNER_TEMP/preview-metadata/action"
 
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Download Artifact
-        if: github.event.action != 'closed'
-        uses: actions/download-artifact@v8
+      - name: Upload preview metadata
+        uses: actions/upload-artifact@v7
         with:
-          name: preview-site-${{ github.event.number }}
-          path: _site/
-
-      - name: Deploy preview
-        uses: rossjrw/pr-preview-action@v1
-        with:
-          source-dir: _site/
-          wait-for-pages-deployment: true
+          name: preview-metadata
+          path: ${{ runner.temp }}/preview-metadata/
+          if-no-files-found: error
